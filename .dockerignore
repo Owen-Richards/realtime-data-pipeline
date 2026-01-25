@@ -1,0 +1,56 @@
+# Git
+.git
+.gitignore
+
+# Python
+__pycache__
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv
+venv
+env
+*.egg-info
+.eggs
+dist
+build
+
+# IDE
+.idea
+.vscode
+*.swp
+*.swo
+
+# Tests
+tests
+.pytest_cache
+.coverage
+htmlcov
+.tox
+
+# Terraform
+infrastructure/terraform/.terraform
+*.tfstate*
+*.tfplan
+
+# Documentation
+docs
+*.md
+!README.md
+
+# Local development
+docker-compose.override.yml
+.env*
+!.env.example
+
+# Temporary
+tmp
+temp
+*.tmp
+*.log
+logs
+
+# Data
+data
+checkpoints

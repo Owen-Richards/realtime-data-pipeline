@@ -1,0 +1,28 @@
+# Core dependencies
+pydantic>=2.4.0,<3.0.0
+pydantic-settings>=2.0.0
+
+# Kafka
+confluent-kafka>=2.3.0
+
+# Redis
+redis>=5.0.0
+hiredis>=2.2.0
+
+# API
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0
+httpx>=0.25.0
+
+# Spark (optional - for local development)
+# pyspark>=3.5.0
+# delta-spark>=3.0.0
+
+# Monitoring
+prometheus-client>=0.17.0
+
+# Utilities
+python-dotenv>=1.0.0
+structlog>=23.2.0
+tenacity>=8.2.0
+orjson>=3.9.0

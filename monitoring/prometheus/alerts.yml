@@ -1,0 +1,277 @@
+# Prometheus Alert Rules for Real-time Data Pipeline
+
+groups:
+  # ===========================================
+  # KAFKA ALERTS
+  # ===========================================
+  - name: kafka_alerts
+    rules:
+      - alert: KafkaConsumerLagHigh
+        expr: kafka_consumer_group_lag > 10000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High Kafka consumer lag detected"
+          description: "Consumer group {{ $labels.consumergroup }} has lag of {{ $value }} messages on topic {{ $labels.topic }}"
+
+      - alert: KafkaConsumerLagCritical
+        expr: kafka_consumer_group_lag > 100000
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Critical Kafka consumer lag"
+          description: "Consumer group {{ $labels.consumergroup }} has critical lag of {{ $value }} messages"
+
+      - alert: KafkaBrokerDown
+        expr: up{job="kafka"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kafka broker is down"
+          description: "Kafka broker {{ $labels.instance }} is not responding"
+
+      - alert: KafkaUnderReplicatedPartitions
+        expr: kafka_server_replicamanager_underreplicatedpartitions > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka has under-replicated partitions"
+          description: "{{ $value }} partitions are under-replicated"
+
+  # ===========================================
+  # PRODUCER ALERTS
+  # ===========================================
+  - name: producer_alerts
+    rules:
+      - alert: ProducerDown
+        expr: up{job="order-producer"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Order producer is down"
+          description: "The order producer service is not responding"
+
+      - alert: ProducerRateLow
+        expr: rate(orders_produced_total[5m]) < 10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low order production rate"
+          description: "Order production rate is {{ $value }}/s, expected > 10/s"
+
+      - alert: ProducerErrorsHigh
+        expr: rate(order_production_errors_total[5m]) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High producer error rate"
+          description: "Producer is experiencing {{ $value }} errors/s"
+
+      - alert: ProducerLatencyHigh
+        expr: histogram_quantile(0.99, rate(order_production_latency_seconds_bucket[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High producer latency"
+          description: "99th percentile producer latency is {{ $value }}s"
+
+  # ===========================================
+  # SPARK STREAMING ALERTS
+  # ===========================================
+  - name: spark_alerts
+    rules:
+      - alert: SparkStreamingBatchDelayed
+        expr: spark_streaming_lastCompletedBatch_processingDelay_value > 60000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Spark streaming batch delayed"
+          description: "Batch processing delay is {{ $value }}ms"
+
+      - alert: SparkStreamingBatchFailed
+        expr: increase(spark_streaming_totalReceivedRecords_value[5m]) == 0 and spark_streaming_isActive_value == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Spark streaming not receiving records"
+          description: "No records received in the last 10 minutes"
+
+      - alert: SparkExecutorLost
+        expr: spark_executor_count < 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Spark executor lost"
+          description: "Only {{ $value }} executors are active"
+
+  # ===========================================
+  # REDIS ALERTS
+  # ===========================================
+  - name: redis_alerts
+    rules:
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis is down"
+          description: "Redis instance {{ $labels.instance }} is not responding"
+
+      - alert: RedisMemoryHigh
+        expr: redis_memory_used_bytes / redis_memory_max_bytes > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis memory usage high"
+          description: "Redis is using {{ $value | humanizePercentage }} of max memory"
+
+      - alert: RedisMemoryCritical
+        expr: redis_memory_used_bytes / redis_memory_max_bytes > 0.95
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis memory critically high"
+          description: "Redis is using {{ $value | humanizePercentage }} of max memory"
+
+      - alert: RedisConnectionsHigh
+        expr: redis_connected_clients > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High number of Redis connections"
+          description: "{{ $value }} clients connected to Redis"
+
+      - alert: RedisReplicationBroken
+        expr: redis_connected_slaves < 1 and redis_role == "master"
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis replication broken"
+          description: "Redis master has no connected slaves"
+
+  # ===========================================
+  # API ALERTS
+  # ===========================================
+  - name: api_alerts
+    rules:
+      - alert: APIDown
+        expr: up{job="api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API service is down"
+          description: "The metrics API is not responding"
+
+      - alert: APIHighLatency
+        expr: histogram_quantile(0.95, rate(api_request_latency_seconds_bucket[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High API latency"
+          description: "95th percentile API latency is {{ $value }}s"
+
+      - alert: APIErrorRateHigh
+        expr: rate(api_requests_total{status=~"5.."}[5m]) / rate(api_requests_total[5m]) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High API error rate"
+          description: "API error rate is {{ $value | humanizePercentage }}"
+
+  # ===========================================
+  # BUSINESS METRICS ALERTS
+  # ===========================================
+  - name: business_alerts
+    rules:
+      - alert: OrderVolumeAnomaly
+        expr: |
+          abs(
+            rate(orders_produced_total[5m]) -
+            avg_over_time(rate(orders_produced_total[5m])[1h:5m])
+          ) / avg_over_time(rate(orders_produced_total[5m])[1h:5m]) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Order volume anomaly detected"
+          description: "Order rate has deviated more than 50% from the hourly average"
+
+      - alert: NoOrdersReceived
+        expr: increase(orders_produced_total[10m]) == 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No orders received"
+          description: "No orders have been produced in the last 10 minutes"
+
+      - alert: RevenueDropped
+        expr: |
+          sum(rate(order_revenue_total[5m])) <
+          sum(avg_over_time(rate(order_revenue_total[5m])[1h:5m])) * 0.5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Revenue has dropped significantly"
+          description: "Current revenue rate is less than 50% of the hourly average"
+
+  # ===========================================
+  # INFRASTRUCTURE ALERTS
+  # ===========================================
+  - name: infrastructure_alerts
+    rules:
+      - alert: HighCPUUsage
+        expr: 100 - (avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 80
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU usage"
+          description: "CPU usage on {{ $labels.instance }} is {{ $value }}%"
+
+      - alert: HighMemoryUsage
+        expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 > 85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage"
+          description: "Memory usage on {{ $labels.instance }} is {{ $value }}%"
+
+      - alert: DiskSpaceLow
+        expr: (1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) * 100 > 80
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Disk space running low"
+          description: "Disk usage on {{ $labels.instance }} is {{ $value }}%"
+
+      - alert: DiskSpaceCritical
+        expr: (1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) * 100 > 95
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Disk space critically low"
+          description: "Disk usage on {{ $labels.instance }} is {{ $value }}%"

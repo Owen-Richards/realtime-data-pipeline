@@ -1,0 +1,30 @@
+# Spark Consumer Service Dockerfile
+FROM bitnami/spark:3.5
+
+USER root
+
+# Install additional Python packages
+RUN pip install --no-cache-dir \
+    delta-spark==3.0.0 \
+    redis==5.0.0 \
+    prometheus-client==0.17.1 \
+    pydantic==2.4.2
+
+# Copy application code
+COPY src/consumers /opt/spark/work/consumers
+COPY src/aggregations /opt/spark/work/aggregations
+COPY src/__init__.py /opt/spark/work/
+
+# Set working directory
+WORKDIR /opt/spark/work
+
+# Switch back to non-root user
+USER 1001
+
+# Submit the Spark job
+CMD ["spark-submit", \
+     "--master", "spark://spark-master:7077", \
+     "--packages", "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,io.delta:delta-spark_2.12:3.0.0", \
+     "--conf", "spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension", \
+     "--conf", "spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog", \
+     "consumers/order_consumer.py"]
