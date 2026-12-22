@@ -45,7 +45,7 @@ class Currency(str, Enum):
 class CustomerInfo(BaseModel):
     """Customer information embedded in order events."""
     customer_id: str = Field(..., min_length=1, max_length=64)
-    email: str = Field(..., regex=r'^[\w\.-]+@[\w\.-]+\.\w+$')
+    email: str = Field(..., pattern=r'^[\w\.-]+@[\w\.-]+\.\w+$')
     segment: str = Field(default="standard")  # standard, premium, vip
     region: str = Field(..., min_length=2, max_length=64)
     country_code: str = Field(..., min_length=2, max_length=2)
@@ -90,7 +90,7 @@ class OrderEvent(BaseModel):
 
     # Order details
     status: OrderStatus = Field(default=OrderStatus.PENDING)
-    items: List[OrderItem] = Field(..., min_items=1)
+    items: List[OrderItem] = Field(..., min_length=1)
 
     # Customer
     customer: CustomerInfo = Field(...)

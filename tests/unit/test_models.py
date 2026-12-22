@@ -168,7 +168,8 @@ class TestOrderEvent:
             shipping_amount=5.99,
             discount_amount=0.00,
             total_amount=113.99,
-            payment_method=PaymentMethod.CREDIT_CARD
+            payment_method=PaymentMethod.CREDIT_CARD,
+            shipping_address_country='US'
         )
 
         assert order.order_id == "ORD-001"
@@ -185,7 +186,8 @@ class TestOrderEvent:
             customer=valid_customer,
             subtotal=100.00,
             total_amount=100.00,
-            payment_method=PaymentMethod.PAYPAL
+            payment_method=PaymentMethod.PAYPAL,
+            shipping_address_country='US'
         )
 
         message = order.to_kafka_message()
@@ -205,7 +207,8 @@ class TestOrderEvent:
                 customer=valid_customer,
                 subtotal=0.00,
                 total_amount=0.00,
-                payment_method=PaymentMethod.CREDIT_CARD
+                payment_method=PaymentMethod.CREDIT_CARD,
+                shipping_address_country='US'
             )
 
     def test_event_id_auto_generated(self, valid_customer, valid_items):
@@ -217,7 +220,8 @@ class TestOrderEvent:
             customer=valid_customer,
             subtotal=100.00,
             total_amount=100.00,
-            payment_method=PaymentMethod.CREDIT_CARD
+            payment_method=PaymentMethod.CREDIT_CARD,
+            shipping_address_country='US'
         )
 
         assert order.event_id is not None

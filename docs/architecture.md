@@ -2,7 +2,7 @@
 
 ## System Overview
 
-This document describes the architecture of the Real-time E-commerce Analytics Pipeline, a production-grade system for processing order events in real-time.
+This document describes the architecture of the Real-time E-commerce Analytics Pipeline, a learning project that processes order events as a stream.
 
 ## Architecture Diagram
 
@@ -87,7 +87,7 @@ flowchart TB
 **Order Producer** (`src/producers/order_producer.py`)
 - Generates realistic e-commerce order events
 - Configurable throughput (default: 100 orders/sec)
-- Implements idempotent production for exactly-once semantics
+- Uses the idempotent Kafka producer
 - Exposes Prometheus metrics on port 8000
 
 **Data Model** (`src/producers/models.py`)
@@ -111,7 +111,7 @@ flowchart TB
 ### 3. Stream Processing
 
 **Spark Structured Streaming** (`src/consumers/order_consumer.py`)
-- Reads from Kafka with exactly-once semantics
+- Reads from Kafka with checkpointed offsets
 - Uses Delta Lake checkpointing for fault tolerance
 - Processes multiple output streams:
   - Raw order storage (append)
@@ -214,24 +214,13 @@ Parse JSON (Schema Validation)
 | 1 hour | 2 hours | Hourly reports |
 | 1 day | 4 hours | Daily summaries |
 
-## Exactly-Once Semantics
+## Delivery Semantics
 
-The pipeline guarantees exactly-once processing through:
+Processing is at least once overall.
 
-1. **Producer Side:**
-   - Idempotent producer (`enable.idempotence=true`)
-   - Unique event IDs in headers
-   - Acks=all for durability
-
-2. **Consumer Side:**
-   - Kafka offset management by Spark
-   - Delta Lake checkpointing
-   - Transactional writes
-
-3. **Recovery:**
-   - Checkpoint-based restart
-   - Idempotent writes to Delta Lake
-   - Redis updates are eventual (best-effort)
+- **Producer:** idempotent, with `acks=all` and a unique event ID in the headers.
+- **Consumer:** Spark tracks Kafka offsets in checkpoints and resumes from them after a restart.
+- **Gap:** aggregate batches are appended to Delta and incremented in Redis without checking the batch ID, so a retried batch can be counted twice.
 
 ## Scalability
 
@@ -243,15 +232,6 @@ The pipeline guarantees exactly-once processing through:
 | Spark | Add executors, increase parallelism |
 | Redis | Redis Cluster or read replicas |
 | API | Kubernetes HPA on CPU/memory |
-
-### Performance Characteristics
-
-| Metric | Value |
-|--------|-------|
-| Producer throughput | 10,000+ events/sec per instance |
-| Processing latency (p99) | < 5 seconds |
-| API latency (p95) | < 100ms |
-| Redis operations | < 1ms |
 
 ## Failure Handling
 

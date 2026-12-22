@@ -283,7 +283,7 @@ class OrderProducer:
         Args:
             bootstrap_servers: Kafka bootstrap servers
             topic: Target Kafka topic
-            enable_idempotence: Enable exactly-once semantics
+            enable_idempotence: Enable the idempotent producer
             acks: Acknowledgment level (all for durability)
             batch_size: Batch size in bytes
             linger_ms: Time to wait for batch to fill

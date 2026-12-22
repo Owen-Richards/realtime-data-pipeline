@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 class OrderStreamProcessor:
     """
     High-performance Spark Structured Streaming processor for order events.
-    Supports exactly-once semantics via Delta Lake checkpointing.
+    Delivery is at least once: retried aggregate batches are not deduplicated.
     """
 
     # Order event schema matching the producer models
@@ -446,9 +446,6 @@ class OrderStreamProcessor:
         # Read from Kafka
         kafka_df = self._read_kafka_stream()
         orders_df = self._parse_orders(kafka_df)
-
-        # Cache the parsed stream for multiple outputs
-        orders_df = orders_df.cache()
 
         # 1. Write raw orders to Delta Lake
         raw_orders = self._transform_raw_orders(orders_df)

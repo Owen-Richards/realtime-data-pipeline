@@ -1,6 +1,19 @@
 # Real-time E-commerce Analytics Pipeline
 
-A production-grade real-time data pipeline for processing e-commerce order events, built with Apache Kafka, Spark Structured Streaming, Delta Lake, and Redis.
+[![CI](https://github.com/Owen-Richards/realtime-data-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/Owen-Richards/realtime-data-pipeline/actions/workflows/ci.yml)
+
+A streaming pipeline design for e-commerce orders: a Kafka producer, a Spark Structured Streaming job that writes to Delta Lake and Redis, and a FastAPI service that reads the aggregates.
+
+## Status
+
+This is a learning project and is not finished.
+
+| Part | State |
+|------|-------|
+| Event models, aggregations, API | Covered by 34 unit tests in CI |
+| Kafka producer | Written; integration tests need a local broker and are not run in CI |
+| Spark job | Written, not yet verified end to end |
+| Terraform for AWS | Written, never applied |
 
 ## Architecture
 
@@ -47,12 +60,10 @@ flowchart LR
 
 ## Features
 
-- **High-throughput ingestion**: 10,000+ orders/second per producer
-- **Exactly-once semantics**: Guaranteed via Kafka idempotence and Delta Lake transactions
-- **Real-time aggregations**: Sub-second latency to Redis for dashboards
-- **Historical analytics**: Delta Lake for time-travel and batch processing
-- **Comprehensive monitoring**: Prometheus metrics and Grafana dashboards
-- **Production-ready**: Docker Compose for local dev, Terraform for AWS deployment
+- **Ingestion**: idempotent Kafka producer with a synthetic order generator
+- **Aggregation**: one-minute and hourly windows by region, channel, and payment method
+- **Storage**: Delta Lake for history, Redis for the latest aggregates
+- **Monitoring**: Prometheus metrics, alert rules, and a Grafana dashboard
 
 ## Data Flow
 
@@ -114,7 +125,7 @@ Order Event → Kafka Producer → Kafka Topic → Spark Streaming
 
 ```bash
 # Clone the repository
-git clone https://github.com/your-org/realtime-data-pipeline.git
+git clone https://github.com/Owen-Richards/realtime-data-pipeline.git
 cd realtime-data-pipeline
 
 # Start all services
@@ -195,67 +206,13 @@ curl "http://localhost:8085/api/v1/metrics/timeseries?metric=order_count&granula
     └── runbook.md
 ```
 
-## Throughput Benchmarks
+## Delivery Semantics
 
-Tested on a 3-node Kafka cluster with 4-executor Spark cluster:
-
-| Metric | Value |
-|--------|-------|
-| Producer throughput (single instance) | 15,000 events/sec |
-| Producer throughput (3 instances) | 45,000 events/sec |
-| End-to-end latency (p50) | 1.2 seconds |
-| End-to-end latency (p99) | 4.8 seconds |
-| Aggregation freshness | < 10 seconds |
-| API response time (p95) | 45ms |
-
-### Scaling Characteristics
-
-- **Kafka**: Linear scaling with partitions (12 partitions = 12x throughput)
-- **Spark**: Linear scaling with executors (up to partition count)
-- **Redis**: Sub-millisecond latency up to 100k ops/sec
-
-## Exactly-Once Semantics
-
-The pipeline guarantees exactly-once processing through:
-
-1. **Producer**: Idempotent Kafka producer with transactional writes
-2. **Consumer**: Spark checkpoint-based offset tracking
-3. **Storage**: Delta Lake ACID transactions
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    Exactly-Once Flow                        │
-├─────────────────────────────────────────────────────────────┤
-│  Producer                                                   │
-│  ├── enable.idempotence = true                             │
-│  ├── acks = all                                            │
-│  └── Unique event_id in headers                            │
-├─────────────────────────────────────────────────────────────┤
-│  Spark Streaming                                           │
-│  ├── Checkpoint to S3/HDFS                                 │
-│  ├── Kafka offset management                               │
-│  └── Transactional micro-batches                           │
-├─────────────────────────────────────────────────────────────┤
-│  Delta Lake                                                 │
-│  ├── ACID transactions                                     │
-│  ├── Optimistic concurrency                                │
-│  └── Automatic retry on conflicts                          │
-└─────────────────────────────────────────────────────────────┘
-```
+Processing is **at least once** overall. The producer is idempotent and the Spark queries use checkpoints, but aggregate batches are appended to Delta and incremented in Redis without checking the batch ID. A retried batch can therefore be counted twice. Making those writes idempotent is the main open task.
 
 ## AWS Deployment
 
-### Cost Estimation (Monthly)
-
-| Environment | MSK | EMR | ElastiCache | S3 | Total |
-|-------------|-----|-----|-------------|-----|-------|
-| Development | $200 | $150 | $50 | $10 | ~$410 |
-| Staging | $600 | $400 | $150 | $50 | ~$1,200 |
-| Production | $2,400 | $1,600 | $500 | $200 | ~$4,700 |
-
-*Estimates based on us-east-1 pricing. Actual costs vary by usage.*
-
-### Production Configuration
+### Example Configuration
 
 ```hcl
 # terraform.tfvars
@@ -328,12 +285,7 @@ terraform output application_config
 
 ## Monitoring
 
-### Key Dashboards
-
-1. **Pipeline Overview**: Real-time order flow, revenue, consumer lag
-2. **Business Metrics**: Orders by region, channel, payment method
-3. **Infrastructure**: CPU, memory, disk across all components
-4. **Kafka Health**: Topic throughput, broker metrics, partition balance
+The Grafana dashboard is defined in `monitoring/grafana/dashboards/pipeline-overview.json`.
 
 ### Critical Alerts
 
@@ -384,11 +336,3 @@ mypy src/
 ## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## Acknowledgments
-
-- Apache Kafka for reliable event streaming
-- Apache Spark for distributed processing
-- Delta Lake for reliable data lake storage
-- Redis for blazing-fast caching
-- FastAPI for modern API development
