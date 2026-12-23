@@ -1,4 +1,1 @@
-# Spark Structured Streaming Consumers
-from .order_consumer import OrderStreamProcessor
-
-__all__ = ["OrderStreamProcessor"]
+# Spark streaming job. Import from the module directly: importing it here breaks "python -m".
