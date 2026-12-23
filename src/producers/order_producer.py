@@ -579,12 +579,19 @@ def main():
     parser.add_argument('--metrics-port', type=int, default=8000,
                         help='Prometheus metrics port')
 
+    parser.add_argument('--partitions', type=int, default=12,
+                        help='Partitions, if the topic has to be created')
+    parser.add_argument('--replication-factor', type=int, default=3,
+                        help='Replicas, if the topic has to be created')
+
     args = parser.parse_args()
 
     producer = OrderProducer(
         bootstrap_servers=args.bootstrap_servers,
         topic=args.topic,
-        metrics_port=args.metrics_port
+        metrics_port=args.metrics_port,
+        num_partitions=args.partitions,
+        replication_factor=args.replication_factor
     )
 
     try:

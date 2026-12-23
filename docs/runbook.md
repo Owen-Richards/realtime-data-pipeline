@@ -1,5 +1,7 @@
 # Operations Runbook
 
+> **Not in use.** This describes a larger deployment that was never run. To run the project, use the Quick Start in the [README](../README.md).
+
 ## Table of Contents
 1. [Quick Reference](#quick-reference)
 2. [Local Development](#local-development)

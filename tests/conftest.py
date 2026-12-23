@@ -9,6 +9,9 @@ from datetime import datetime
 # Add src to path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
+# Spark workers must use the same Python as the tests
+os.environ.setdefault('PYSPARK_PYTHON', sys.executable)
+
 
 def pytest_configure(config):
     """Configure pytest with custom markers."""

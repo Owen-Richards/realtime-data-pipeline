@@ -4,12 +4,12 @@ Provides REST API for dashboard and external integrations.
 """
 import logging
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timezone
 from typing import Dict, List, Optional
 from contextlib import asynccontextmanager
 
 import redis
-from fastapi import FastAPI, HTTPException, Query, Depends, BackgroundTasks
+from fastapi import FastAPI, HTTPException, Query, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -66,7 +66,6 @@ class RealtimeMetrics(BaseModel):
     revenue_per_minute: float
     active_regions: List[str]
     top_channels: Dict[str, int]
-    top_categories: Dict[str, float]
 
 
 class TimeSeriesPoint(BaseModel):
@@ -210,30 +209,27 @@ def register_routes(app: FastAPI):
     async def get_realtime_metrics(r: redis.Redis = Depends(get_redis)):
         """Get real-time metrics (last minute)."""
         try:
-            # Get latest minute metrics
-            minute_data = r.hgetall("metrics:1_minute:region:North America:latest") or {}
+            # Add up the regions that have orders in the most recent minute
+            regions = {
+                key.split(":")[3]: r.hgetall(key)
+                for key in r.scan_iter("metrics:1_minute:region:*:latest")
+            }
+            newest = max((d.get("window_start", "") for d in regions.values()), default="")
+            current = {name: d for name, d in regions.items() if d.get("window_start", "") == newest}
 
-            # Get channel breakdown
+            # Channels are only aggregated by the hour
             channels = {}
             for channel in ["web", "mobile_app", "marketplace", "social"]:
-                data = r.hgetall(f"metrics:1_minute:channel:{channel}:latest")
+                data = r.hgetall(f"metrics:1_hour:channel:{channel}:latest")
                 if data:
                     channels[channel] = int(data.get("order_count", 0))
 
-            # Get category revenue
-            categories = {}
-            # This would require additional aggregation logic
-
             return RealtimeMetrics(
                 timestamp=datetime.utcnow(),
-                orders_per_minute=float(minute_data.get("order_count", 0)),
-                revenue_per_minute=float(minute_data.get("total_revenue", 0)),
-                active_regions=list(set(
-                    key.split(":")[3]
-                    for key in r.keys("metrics:1_minute:region:*:latest")
-                )),
-                top_channels=channels,
-                top_categories=categories
+                orders_per_minute=sum(float(d.get("order_count", 0)) for d in current.values()),
+                revenue_per_minute=sum(float(d.get("total_revenue", 0)) for d in current.values()),
+                active_regions=sorted(current),
+                top_channels=channels
             )
         except Exception as e:
             logger.error(f"Error fetching realtime metrics: {e}")
@@ -288,7 +284,7 @@ def register_routes(app: FastAPI):
 
             data = []
             for entry, score in entries:
-                # Parse the stored value (format: count:revenue:avg)
+                # Parse the stored value (format: count:revenue:avg:window_start)
                 parts = entry.split(":")
                 value_map = {
                     "order_count": float(parts[0]) if len(parts) > 0 else 0,
@@ -296,7 +292,7 @@ def register_routes(app: FastAPI):
                     "avg_order_value": float(parts[2]) if len(parts) > 2 else 0
                 }
                 data.append(TimeSeriesPoint(
-                    timestamp=datetime.fromtimestamp(score),
+                    timestamp=datetime.fromtimestamp(score, tz=timezone.utc),
                     value=value_map.get(metric, 0)
                 ))
 
@@ -372,58 +368,6 @@ def register_routes(app: FastAPI):
         except Exception as e:
             logger.error(f"Error fetching breakdown: {e}")
             raise HTTPException(status_code=500, detail=str(e))
-
-    @app.get("/api/v1/topk", tags=["Analytics"])
-    async def get_top_k(
-        dimension: str = Query("category", description="Dimension to rank"),
-        metric: str = Query("revenue", description="Metric to rank by"),
-        k: int = Query(10, ge=1, le=100, description="Number of top items"),
-        r: redis.Redis = Depends(get_redis)
-    ):
-        """Get top K items by dimension."""
-        try:
-            # This would typically query aggregated data
-            # For now, return sample structure
-            return {
-                "dimension": dimension,
-                "metric": metric,
-                "items": [],
-                "timestamp": datetime.utcnow().isoformat()
-            }
-        except Exception as e:
-            logger.error(f"Error fetching top K: {e}")
-            raise HTTPException(status_code=500, detail=str(e))
-
-    @app.get("/api/v1/anomalies", tags=["Analytics"])
-    async def get_anomalies(
-        lookback_minutes: int = Query(60, ge=5, le=1440),
-        threshold_stddev: float = Query(2.0, ge=1.0, le=5.0),
-        r: redis.Redis = Depends(get_redis)
-    ):
-        """Detect anomalies in recent metrics."""
-        try:
-            # Placeholder for anomaly detection logic
-            return {
-                "anomalies": [],
-                "lookback_minutes": lookback_minutes,
-                "threshold_stddev": threshold_stddev,
-                "checked_at": datetime.utcnow().isoformat()
-            }
-        except Exception as e:
-            logger.error(f"Error detecting anomalies: {e}")
-            raise HTTPException(status_code=500, detail=str(e))
-
-    @app.post("/api/v1/alerts/test", tags=["Alerts"])
-    async def test_alert(
-        background_tasks: BackgroundTasks,
-        alert_type: str = Query("slack", description="Alert destination")
-    ):
-        """Test alert configuration."""
-        def send_test_alert():
-            logger.info(f"Test alert sent to {alert_type}")
-
-        background_tasks.add_task(send_test_alert)
-        return {"status": "queued", "alert_type": alert_type}
 
 
 # Create the application instance
