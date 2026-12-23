@@ -7,78 +7,15 @@ This document describes the architecture of the Real-time E-commerce Analytics P
 ## Architecture Diagram
 
 ```mermaid
-flowchart TB
-    subgraph Producers["Data Producers"]
-        EP[E-commerce Platform]
-        MA[Mobile Apps]
-        MP[Marketplaces]
-    end
-
-    subgraph Ingestion["Event Ingestion"]
-        KP[Kafka Producer]
-        SR[Schema Registry]
-    end
-
-    subgraph Kafka["Apache Kafka Cluster"]
-        K1[Broker 1]
-        K2[Broker 2]
-        K3[Broker 3]
-        ZK[Zookeeper]
-    end
-
-    subgraph Processing["Stream Processing"]
-        SS[Spark Structured Streaming]
-        subgraph Jobs["Processing Jobs"]
-            RW[Raw Writer]
-            AGG[Aggregator]
-            RT[Real-time Updater]
-        end
-    end
-
-    subgraph Storage["Data Storage"]
-        DL[(Delta Lake)]
-        RD[(Redis)]
-        PG[(PostgreSQL)]
-    end
-
-    subgraph Serving["Data Serving"]
-        API[FastAPI]
-        GF[Grafana]
-    end
-
-    subgraph Monitoring["Observability"]
-        PR[Prometheus]
-        AL[Alertmanager]
-    end
-
-    EP --> KP
-    MA --> KP
-    MP --> KP
-    KP --> SR
-    KP --> K1
-    K1 <--> K2
-    K2 <--> K3
-    K1 --> ZK
-    K2 --> ZK
-    K3 --> ZK
-    K1 --> SS
-    K2 --> SS
-    K3 --> SS
-    SS --> RW
-    SS --> AGG
-    SS --> RT
-    RW --> DL
-    AGG --> DL
-    RT --> RD
-    AGG --> PG
-    RD --> API
-    DL --> API
-    PR --> GF
-    API --> PR
-    SS --> PR
-    KP --> PR
-    PR --> AL
+flowchart LR
+    A[Order generator] --> B[Kafka]
+    B --> C[Spark Structured Streaming]
+    C --> D[(Delta Lake)]
+    C --> E[(Redis)]
+    E --> F[FastAPI]
 ```
+
+The sections below also describe a larger production design (several brokers, AWS, monitoring) that has not been built.
 
 ## Component Details
 
@@ -216,11 +153,7 @@ Parse JSON (Schema Validation)
 
 ## Delivery Semantics
 
-Processing is at least once overall.
-
-- **Producer:** idempotent, with `acks=all` and a unique event ID in the headers.
-- **Consumer:** Spark tracks Kafka offsets in checkpoints and resumes from them after a restart.
-- **Gap:** aggregate batches are appended to Delta and incremented in Redis without checking the batch ID, so a retried batch can be counted twice.
+See [Delivery Semantics](../README.md#delivery-semantics) in the README.
 
 ## Scalability
 

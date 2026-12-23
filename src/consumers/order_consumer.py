@@ -1,20 +1,18 @@
 """
 Spark Structured Streaming consumer for processing order events.
-Implements exactly-once semantics with Delta Lake and real-time aggregations.
+Writes raw orders and windowed aggregates to Delta Lake, and the latest aggregates to Redis.
 """
 import logging
-import os
-from datetime import datetime
-from typing import Dict, Optional
+from datetime import datetime, timezone
+from typing import Optional
 
+import pyspark
+import redis
 from pyspark.sql import SparkSession, DataFrame
 from pyspark.sql.functions import (
-    col, from_json, window, count, sum as spark_sum, avg,
-    approx_count_distinct, expr, current_timestamp, lit,
-    to_timestamp, date_format, hour, minute, dayofweek,
-    when, struct, to_json, first, last, max as spark_max,
-    min as spark_min, collect_list, array_distinct,
-    percentile_approx, stddev
+    approx_count_distinct, avg, col, count, current_timestamp, date_format,
+    expr, from_json, lit, sum as spark_sum, to_timestamp, unix_timestamp,
+    when, window
 )
 from pyspark.sql.types import (
     StructType, StructField, StringType, DoubleType,
@@ -27,11 +25,19 @@ from delta import DeltaTable, configure_spark_with_delta_pip
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# Sorts chronologically as text
+ISO_FORMAT = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+
+LATEST_FIELDS = (
+    "window_start", "window_end", "order_count", "total_revenue", "avg_order_value",
+    "unique_customers", "new_customer_count", "total_items", "total_discount", "updated_at",
+)
+
 
 class OrderStreamProcessor:
     """
     High-performance Spark Structured Streaming processor for order events.
-    Delivery is at least once: retried aggregate batches are not deduplicated.
+    Aggregate writes are idempotent, so a batch that Spark retries is not counted twice.
     """
 
     # Order event schema matching the producer models
@@ -89,7 +95,10 @@ class OrderStreamProcessor:
         redis_port: int = 6379,
         enable_adaptive_query: bool = True,
         max_offsets_per_trigger: int = 100000,
-        processing_time: str = "10 seconds"
+        processing_time: str = "10 seconds",
+        hourly_processing_time: str = "1 minute",
+        starting_offsets: str = "earliest",
+        shuffle_partitions: int = 200
     ):
         """
         Initialize the stream processor.
@@ -105,6 +114,9 @@ class OrderStreamProcessor:
             enable_adaptive_query: Enable Spark AQE
             max_offsets_per_trigger: Max Kafka offsets per micro-batch
             processing_time: Trigger interval
+            hourly_processing_time: Trigger interval for hourly aggregates
+            starting_offsets: Where to start when there is no checkpoint yet
+            shuffle_partitions: Number of Spark shuffle partitions
         """
         self.kafka_bootstrap_servers = kafka_bootstrap_servers
         self.kafka_topic = kafka_topic
@@ -114,6 +126,9 @@ class OrderStreamProcessor:
         self.redis_port = redis_port
         self.max_offsets_per_trigger = max_offsets_per_trigger
         self.processing_time = processing_time
+        self.hourly_processing_time = hourly_processing_time
+        self.starting_offsets = starting_offsets
+        self.queries = {}
 
         # Initialize Spark with Delta Lake
         builder = SparkSession.builder \
@@ -121,13 +136,18 @@ class OrderStreamProcessor:
             .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension") \
             .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog") \
             .config("spark.sql.streaming.checkpointLocation", checkpoint_path) \
+            .config("spark.sql.session.timeZone", "UTC") \
             .config("spark.sql.adaptive.enabled", str(enable_adaptive_query).lower()) \
             .config("spark.sql.adaptive.coalescePartitions.enabled", "true") \
-            .config("spark.sql.shuffle.partitions", "200") \
+            .config("spark.sql.shuffle.partitions", str(shuffle_partitions)) \
             .config("spark.streaming.kafka.maxRatePerPartition", "10000") \
             .config("spark.sql.streaming.stateStore.stateSchemaCheck", "false")
 
-        self.spark = configure_spark_with_delta_pip(builder).getOrCreate()
+        # Used when started with plain Python; spark-submit takes --packages instead.
+        kafka_package = f"org.apache.spark:spark-sql-kafka-0-10_2.12:{pyspark.__version__}"
+        self.spark = configure_spark_with_delta_pip(
+            builder, extra_packages=[kafka_package]
+        ).getOrCreate()
         self.spark.sparkContext.setLogLevel("WARN")
 
         logger.info(f"Initialized Spark session: {app_name}")
@@ -241,9 +261,8 @@ class OrderStreamProcessor:
             .format("kafka") \
             .option("kafka.bootstrap.servers", self.kafka_bootstrap_servers) \
             .option("subscribe", self.kafka_topic) \
-            .option("startingOffsets", "latest") \
+            .option("startingOffsets", self.starting_offsets) \
             .option("maxOffsetsPerTrigger", self.max_offsets_per_trigger) \
-            .option("kafka.group.id", "order-stream-processor") \
             .option("failOnDataLoss", "false") \
             .load()
 
@@ -318,6 +337,7 @@ class OrderStreamProcessor:
     def _create_minute_aggregations(self, orders_df: DataFrame) -> DataFrame:
         """Create 1-minute window aggregations."""
         return orders_df \
+            .filter(col("event_type") == "order_created") \
             .withWatermark("order_ts", "2 minutes") \
             .groupBy(
                 window(col("order_ts"), "1 minute"),
@@ -351,6 +371,7 @@ class OrderStreamProcessor:
     def _create_hourly_aggregations(self, orders_df: DataFrame) -> DataFrame:
         """Create 1-hour window aggregations."""
         return orders_df \
+            .filter(col("event_type") == "order_created") \
             .withWatermark("order_ts", "2 hours") \
             .groupBy(
                 window(col("order_ts"), "1 hour"),
@@ -382,62 +403,63 @@ class OrderStreamProcessor:
             )
 
     def _write_to_redis(self, batch_df: DataFrame, batch_id: int):
-        """Write aggregations to Redis for real-time dashboard."""
-        import redis
+        """
+        Write the latest aggregates to Redis for the API.
+
+        Every write sets a value instead of incrementing it. Spark emits a window's
+        running total each time it changes, so adding those up would count orders repeatedly.
+        """
+        rows = batch_df \
+            .withColumn("start_epoch", unix_timestamp("window_start")) \
+            .withColumn("window_start", date_format("window_start", ISO_FORMAT)) \
+            .withColumn("window_end", date_format("window_end", ISO_FORMAT)) \
+            .withColumn("updated_at", date_format("updated_at", ISO_FORMAT)) \
+            .orderBy("start_epoch") \
+            .collect()
 
         try:
-            r = redis.Redis(host=self.redis_host, port=self.redis_port, decode_responses=True)
-
-            # Convert to Pandas for easier iteration (small aggregated data)
-            if batch_df.count() > 0:
-                pdf = batch_df.toPandas()
-
+            with redis.Redis(host=self.redis_host, port=self.redis_port, decode_responses=True) as r:
                 pipe = r.pipeline()
-
-                for _, row in pdf.iterrows():
-                    # Create Redis keys based on window and dimensions
+                for row in rows:
                     base_key = f"metrics:{row['granularity']}:{row['dimension_type']}:{row['dimension_value']}"
-
-                    # Store as hash
-                    pipe.hset(f"{base_key}:latest", mapping={
-                        "window_start": str(row['window_start']),
-                        "window_end": str(row['window_end']),
-                        "order_count": str(row['order_count']),
-                        "total_revenue": str(row['total_revenue']),
-                        "avg_order_value": str(row['avg_order_value']),
-                        "unique_customers": str(row['unique_customers']),
-                        "new_customer_count": str(row['new_customer_count']),
-                        "total_items": str(row['total_items']),
-                        "total_discount": str(row['total_discount']),
-                        "updated_at": str(row['updated_at'])
-                    })
-
-                    # Set TTL (1 hour for minute data, 24 hours for hourly data)
                     ttl = 3600 if row['granularity'] == '1_minute' else 86400
-                    pipe.expire(f"{base_key}:latest", ttl)
 
-                    # Add to time series (sorted set by timestamp)
+                    # A late order can update an old window, which must not replace the latest one.
+                    latest_key = f"{base_key}:latest"
+                    if row['window_start'] >= (r.hget(latest_key, "window_start") or ""):
+                        pipe.hset(latest_key, mapping={name: str(row[name]) for name in LATEST_FIELDS})
+                        pipe.expire(latest_key, ttl)
+
+                    # Replace this window's point in the time series. The value ends with the
+                    # window start because Redis would merge two windows with equal values.
                     ts_key = f"{base_key}:timeseries"
-                    score = row['window_start'].timestamp()
-                    value = f"{row['order_count']}:{row['total_revenue']:.2f}:{row['avg_order_value']:.2f}"
-                    pipe.zadd(ts_key, {value: score})
+                    value = (f"{row['order_count']}:{row['total_revenue']:.2f}:"
+                             f"{row['avg_order_value']:.2f}:{row['start_epoch']}")
+                    pipe.zremrangebyscore(ts_key, row['start_epoch'], row['start_epoch'])
+                    pipe.zadd(ts_key, {value: row['start_epoch']})
                     pipe.expire(ts_key, 86400)  # 24 hour retention
 
-                # Update global real-time counters
-                total_orders = pdf['order_count'].sum()
-                total_revenue = pdf['total_revenue'].sum()
-
-                pipe.incrby("metrics:global:total_orders", int(total_orders))
-                pipe.incrbyfloat("metrics:global:total_revenue", total_revenue)
-                pipe.set("metrics:global:last_update", datetime.utcnow().isoformat())
-
                 pipe.execute()
+        except redis.RedisError as e:
+            # Delta has the data, and later batches write to Redis again.
+            logger.error(f"Batch {batch_id}: could not write to Redis: {e}")
 
-                logger.info(f"Batch {batch_id}: Wrote {len(pdf)} aggregations to Redis")
+    def _write_global_totals(self, batch_id: int):
+        """Recalculate the all-time totals from Delta, so they can't drift."""
+        totals = self.spark.read.format("delta").load(f"{self.delta_path}/aggregations") \
+            .filter(col("granularity") == "1_minute") \
+            .agg(spark_sum("order_count").alias("orders"), spark_sum("total_revenue").alias("revenue")) \
+            .first()
 
-        except Exception as e:
-            logger.error(f"Error writing to Redis: {e}")
-            # Don't fail the batch - Redis is not critical path
+        try:
+            with redis.Redis(host=self.redis_host, port=self.redis_port, decode_responses=True) as r:
+                r.mset({
+                    "metrics:global:total_orders": totals["orders"] or 0,
+                    "metrics:global:total_revenue": round(totals["revenue"] or 0, 2),
+                    "metrics:global:last_update": datetime.now(timezone.utc).isoformat(),
+                })
+        except redis.RedisError as e:
+            logger.error(f"Batch {batch_id}: could not write totals to Redis: {e}")
 
     def start_processing(self):
         """Start all streaming queries."""
@@ -488,7 +510,7 @@ class OrderStreamProcessor:
             .outputMode("update") \
             .foreachBatch(lambda df, id: self._write_aggregations_batch(df, id, "1_hour")) \
             .option("checkpointLocation", f"{self.checkpoint_path}/hourly_aggregations") \
-            .trigger(processingTime="1 minute") \
+            .trigger(processingTime=self.hourly_processing_time) \
             .start()
 
         logger.info("Hourly aggregations stream started")
@@ -506,26 +528,37 @@ class OrderStreamProcessor:
         return self.queries
 
     def _write_aggregations_batch(self, batch_df: DataFrame, batch_id: int, granularity: str):
-        """Write aggregation batch to Delta Lake and Redis."""
-        if batch_df.count() == 0:
-            return
+        """Write one batch of aggregates. Running it again with the same batch changes nothing."""
+        batch_df.persist()
+        try:
+            if batch_df.isEmpty():
+                return
 
-        # Write to Delta Lake
-        batch_df.write \
-            .format("delta") \
-            .mode("append") \
-            .save(f"{self.delta_path}/aggregations")
+            # Matching on a literal granularity keeps the minute and hourly queries in
+            # separate partitions, so their merges don't conflict.
+            DeltaTable.forPath(self.spark, f"{self.delta_path}/aggregations").alias("t") \
+                .merge(
+                    batch_df.alias("s"),
+                    f"""t.granularity = '{granularity}'
+                        AND t.window_start = s.window_start
+                        AND t.dimension_type = s.dimension_type
+                        AND t.dimension_value <=> s.dimension_value"""
+                ) \
+                .whenMatchedUpdateAll() \
+                .whenNotMatchedInsertAll() \
+                .execute()
 
-        # Write to Redis for real-time access
-        self._write_to_redis(batch_df, batch_id)
+            self._write_to_redis(batch_df, batch_id)
+            if granularity == "1_minute":
+                self._write_global_totals(batch_id)
 
-        logger.info(f"Batch {batch_id} ({granularity}): Processed {batch_df.count()} aggregations")
+            logger.info(f"Batch {batch_id} ({granularity}): processed")
+        finally:
+            batch_df.unpersist()
 
     def await_termination(self, timeout: Optional[int] = None):
-        """Wait for all streaming queries to terminate."""
-        for name, query in self.queries.items():
-            logger.info(f"Awaiting termination of {name} query")
-            query.awaitTermination(timeout)
+        """Wait until any streaming query stops, and raise if it failed."""
+        self.spark.streams.awaitAnyTermination(timeout)
 
     def stop(self):
         """Stop all streaming queries gracefully."""
@@ -558,6 +591,8 @@ def main():
                         help='Redis host')
     parser.add_argument('--redis-port', type=int, default=6379,
                         help='Redis port')
+    parser.add_argument('--shuffle-partitions', type=int, default=200,
+                        help='Spark shuffle partitions; use a few when running on one machine')
 
     args = parser.parse_args()
 
@@ -567,7 +602,8 @@ def main():
         delta_path=args.delta_path,
         checkpoint_path=args.checkpoint_path,
         redis_host=args.redis_host,
-        redis_port=args.redis_port
+        redis_port=args.redis_port,
+        shuffle_partitions=args.shuffle_partitions
     )
 
     try:

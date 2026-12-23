@@ -3,12 +3,6 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install system dependencies for confluent-kafka
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    librdkafka-dev \
-    && rm -rf /var/lib/apt/lists/*
-
 # Install Python dependencies
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
@@ -24,9 +18,4 @@ USER appuser
 # Expose metrics port
 EXPOSE 8000
 
-# Run the producer
-CMD ["python", "-m", "src.producers.order_producer", \
-     "--bootstrap-servers", "${KAFKA_BOOTSTRAP_SERVERS:-localhost:9092}", \
-     "--topic", "${KAFKA_TOPIC:-orders}", \
-     "--rate", "${PRODUCTION_RATE:-100}", \
-     "--metrics-port", "${METRICS_PORT:-8000}"]
+ENTRYPOINT ["python", "-m", "src.producers.order_producer"]

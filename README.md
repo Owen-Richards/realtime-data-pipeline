@@ -10,60 +10,29 @@ This is a learning project and is not finished.
 
 | Part | State |
 |------|-------|
-| Event models, aggregations, API | Covered by 34 unit tests in CI |
-| Kafka producer | Written; integration tests need a local broker and are not run in CI |
-| Spark job | Written, not yet verified end to end |
+| Producer, Kafka, Spark job, Delta Lake, Redis, API | Tested end to end in CI, including a restart |
+| Quick Start below | Run in CI on every change |
+| Event models, aggregations, API | 34 unit tests |
+| Prometheus, Grafana, and runbook files | Written for a larger setup and never used |
 | Terraform for AWS | Written, never applied |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    subgraph Sources
-        A[E-commerce API]
-        B[Mobile Apps]
-        C[Marketplaces]
-    end
-
-    subgraph Ingestion
-        D[Kafka Producers]
-        E[Schema Registry]
-    end
-
-    subgraph Streaming
-        F[Apache Kafka]
-        G[Spark Structured Streaming]
-    end
-
-    subgraph Storage
-        H[(Delta Lake)]
-        I[(Redis)]
-    end
-
-    subgraph Serving
-        J[FastAPI]
-        K[Grafana]
-    end
-
-    A --> D
-    B --> D
-    C --> D
-    D --> E
-    D --> F
-    F --> G
-    G --> H
-    G --> I
-    H --> J
-    I --> J
-    I --> K
+    A[Order generator] --> B[Kafka]
+    B --> C[Spark Structured Streaming]
+    C --> D[(Delta Lake)]
+    C --> E[(Redis)]
+    E --> F[FastAPI]
 ```
 
 ## Features
 
 - **Ingestion**: idempotent Kafka producer with a synthetic order generator
-- **Aggregation**: one-minute and hourly windows by region, channel, and payment method
+- **Aggregation**: one-minute windows by region and one-hour windows by sales channel
 - **Storage**: Delta Lake for history, Redis for the latest aggregates
-- **Monitoring**: Prometheus metrics, alert rules, and a Grafana dashboard
+- **Metrics**: the producer and API expose Prometheus metrics
 
 ## Data Flow
 
@@ -114,47 +83,15 @@ Order Event → Kafka Producer → Kafka Topic → Spark Streaming
 
 ## Quick Start
 
-### Prerequisites
-
-- Docker Desktop 4.0+
-- Docker Compose 2.0+
-- Python 3.11+ (for local development)
-- 16GB RAM recommended
-
-### Local Development
+You need Docker with Compose and about 4 GB of free memory.
 
 ```bash
-# Clone the repository
 git clone https://github.com/Owen-Richards/realtime-data-pipeline.git
 cd realtime-data-pipeline
-
-# Start all services
-docker-compose -f infrastructure/docker/docker-compose.yml up -d
-
-# Wait for services to be healthy (about 2 minutes)
-docker-compose -f infrastructure/docker/docker-compose.yml ps
-
-# Access services
-# - Kafka UI:        http://localhost:8080
-# - Spark Master:    http://localhost:8082
-# - Redis Commander: http://localhost:8083
-# - API:             http://localhost:8085
-# - Grafana:         http://localhost:3000 (admin/admin)
-# - Prometheus:      http://localhost:9090
+docker compose -f infrastructure/docker/docker-compose.yml up -d --build
 ```
 
-### Run the Producer
-
-```bash
-# Install dependencies
-pip install -r requirements.txt
-
-# Run producer (100 orders/sec)
-python -m src.producers.order_producer \
-  --bootstrap-servers localhost:9092 \
-  --topic orders \
-  --rate 100
-```
+This starts Kafka, Redis, a producer sending 20 orders per second, the Spark job, and the API. The first results arrive within a minute or two of the build finishing.
 
 ### Query the API
 
@@ -208,7 +145,18 @@ curl "http://localhost:8085/api/v1/metrics/timeseries?metric=order_count&granula
 
 ## Delivery Semantics
 
-Processing is **at least once** overall. The producer is idempotent and the Spark queries use checkpoints, but aggregate batches are appended to Delta and incremented in Redis without checking the batch ID. A retried batch can therefore be counted twice. Making those writes idempotent is the main open task.
+Each order in Kafka is counted once in the aggregates, even when Spark retries a batch or the job restarts.
+
+- **Raw orders and items** go through Delta's streaming sink, which skips a batch it has already committed.
+- **Aggregates** are merged into Delta by window and dimension. Spark re-emits a window's running total each time it changes, so writing it again replaces the old row.
+- **Redis** values are set and never incremented. All-time totals are recalculated from Delta after each minute batch, which also repairs them after a Redis outage.
+
+Limits:
+
+- The producer's own retries are deduplicated by Kafka. An order sent twice by a restarted producer is counted twice.
+- Orders more than two minutes late are left out of the minute windows, and so out of the all-time totals. The raw table still has them.
+- Recalculating the totals reads every minute row. That is fine at this size, but a long-running job would need daily rollups.
+- Revenue adds up amounts in different currencies without converting them.
 
 ## AWS Deployment
 
@@ -283,17 +231,6 @@ terraform output application_config
 }
 ```
 
-## Monitoring
-
-The Grafana dashboard is defined in `monitoring/grafana/dashboards/pipeline-overview.json`.
-
-### Critical Alerts
-
-- `KafkaConsumerLagCritical`: Lag > 100,000 messages
-- `SparkStreamingBatchDelayed`: Batch delay > 60 seconds
-- `RedisMemoryCritical`: Memory usage > 95%
-- `NoOrdersReceived`: No orders in 10 minutes
-
 ## Development
 
 ### Running Tests
@@ -305,8 +242,9 @@ pip install -r requirements-dev.txt
 # Run unit tests
 pytest tests/unit/ -v
 
-# Run integration tests (requires running services)
-pytest tests/integration/ -v -m integration
+# Run the end-to-end Spark tests (requires Docker and Java 17)
+pip install -r requirements-spark.txt "testcontainers[redis]"
+pytest tests/integration/test_order_consumer.py -v
 
 # Run with coverage
 pytest --cov=src --cov-report=html

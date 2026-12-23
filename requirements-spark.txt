@@ -1,0 +1,4 @@
+# For the streaming job. Needs Java 11 or 17.
+pyspark==3.5.3
+delta-spark==3.2.1
+redis>=5.0.0

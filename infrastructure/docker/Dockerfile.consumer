@@ -1,30 +1,23 @@
-# Spark Consumer Service Dockerfile
-FROM bitnami/spark:3.5
+# Runs the Spark job in local mode, inside one container.
+FROM python:3.11-slim-bookworm
 
-USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openjdk-17-jre-headless procps \
+    && rm -rf /var/lib/apt/lists/*
 
-# Install additional Python packages
-RUN pip install --no-cache-dir \
-    delta-spark==3.0.0 \
-    redis==5.0.0 \
-    prometheus-client==0.17.1 \
-    pydantic==2.4.2
+WORKDIR /app
 
-# Copy application code
-COPY src/consumers /opt/spark/work/consumers
-COPY src/aggregations /opt/spark/work/aggregations
-COPY src/__init__.py /opt/spark/work/
+COPY requirements-spark.txt .
+RUN pip install --no-cache-dir -r requirements-spark.txt
 
-# Set working directory
-WORKDIR /opt/spark/work
+COPY src/__init__.py ./src/
+COPY src/consumers ./src/consumers
 
-# Switch back to non-root user
-USER 1001
+RUN useradd -m -u 1000 appuser && mkdir /data && chown appuser:appuser /data
+USER appuser
 
-# Submit the Spark job
-CMD ["spark-submit", \
-     "--master", "spark://spark-master:7077", \
-     "--packages", "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,io.delta:delta-spark_2.12:3.0.0", \
-     "--conf", "spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension", \
-     "--conf", "spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog", \
-     "consumers/order_consumer.py"]
+# Creating a session downloads the Kafka and Delta jars, so do it once at build time.
+RUN python -c "from src.consumers.order_consumer import OrderStreamProcessor as P; \
+P(delta_path='/tmp/delta', checkpoint_path='/tmp/checkpoints').stop()"
+
+ENTRYPOINT ["python", "-m", "src.consumers.order_consumer"]
