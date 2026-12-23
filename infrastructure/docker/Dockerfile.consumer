@@ -17,7 +17,10 @@ RUN useradd -m -u 1000 appuser && mkdir /data && chown appuser:appuser /data
 USER appuser
 
 # Creating a session downloads the Kafka and Delta jars, so do it once at build time.
-RUN python -c "from src.consumers.order_consumer import OrderStreamProcessor as P; \
-P(delta_path='/tmp/delta', checkpoint_path='/tmp/checkpoints').stop()"
+# Maven Central sometimes refuses requests for a moment, so try more than once.
+RUN for attempt in 1 2 3 4 5; do \
+      python -c "from src.consumers.order_consumer import OrderStreamProcessor as P; P(delta_path='/tmp/delta', checkpoint_path='/tmp/checkpoints').stop()" && exit 0; \
+      echo "Attempt $attempt failed"; sleep $((attempt * 10)); \
+    done; exit 1
 
 ENTRYPOINT ["python", "-m", "src.consumers.order_consumer"]
