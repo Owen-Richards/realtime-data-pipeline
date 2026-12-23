@@ -25,6 +25,10 @@ from delta import DeltaTable, configure_spark_with_delta_pip
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# Second source for the Kafka and Delta jars. Maven Central can refuse requests from
+# shared addresses such as CI machines.
+MAVEN_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
+
 # Sorts chronologically as text
 ISO_FORMAT = "yyyy-MM-dd'T'HH:mm:ss'Z'"
 
@@ -136,6 +140,7 @@ class OrderStreamProcessor:
             .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension") \
             .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog") \
             .config("spark.sql.streaming.checkpointLocation", checkpoint_path) \
+            .config("spark.jars.repositories", MAVEN_MIRROR) \
             .config("spark.sql.session.timeZone", "UTC") \
             .config("spark.sql.adaptive.enabled", str(enable_adaptive_query).lower()) \
             .config("spark.sql.adaptive.coalescePartitions.enabled", "true") \
